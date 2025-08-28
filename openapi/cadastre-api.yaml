@@ -1,0 +1,508 @@
+openapi: 3.0.3
+info:
+  title: Cadastre API - MVP
+  version: "0.1.0"
+  description: API pour gestion parcelles, documents, transferts et vérification d'authenticité (hash + signature). Auth OAuth2 + JWT + RBAC. Signature numérique avec stockage du hachage et champ certif/metadata.
+servers:
+  - url: http://localhost:8000/api/v1
+    description: Development server
+  - url: https://api.cadastre.example.com
+    description: Production server
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    User:
+      type: object
+      properties:
+        id: 
+          type: string
+          format: uuid
+        username: 
+          type: string
+        fullname: 
+          type: string
+        role: 
+          type: string
+          enum: [citizen, agent, notaire, surveyor, superadmin]
+        email:
+          type: string
+          format: email
+    Parcel:
+      type: object
+      properties:
+        id: 
+          type: string
+          format: uuid
+        cadastre_ref: 
+          type: string
+          description: "Reference cadastrale unique (ex: LUA-2025-000123)"
+        owner_id: 
+          type: string
+          format: uuid
+        area_m2: 
+          type: number
+          description: "Surface en mètres carrés"
+        use_type:
+          type: string
+          description: "Type d'utilisation du terrain"
+        status: 
+          type: string
+          enum: [draft, active, transfer_pending, under_dispute, archived]
+        geom: 
+          type: object
+          description: "GeoJSON Polygon représentant la géométrie de la parcelle"
+        created_at:
+          type: string
+          format: date-time
+    Document:
+      type: object
+      properties:
+        id: 
+          type: string
+          format: uuid
+        parcel_id: 
+          type: string
+          format: uuid
+        doc_type: 
+          type: string
+          enum: [acte_vente, titre_propriete, permis_construire, arpentage, autres]
+        filename: 
+          type: string
+        hash_sha256: 
+          type: string
+          description: "Hash SHA256 du fichier pour vérification d'intégrité"
+        uploaded_at:
+          type: string
+          format: date-time
+        signature:
+          type: object
+          description: "Signature numérique et métadonnées de certification"
+        timestamped:
+          type: boolean
+          description: "Indique si le document a été horodaté"
+    Transfer:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        parcel_id:
+          type: string
+          format: uuid
+        buyer_id:
+          type: string
+          format: uuid
+        seller_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [pending_verification, approved, rejected, completed]
+        documents:
+          type: array
+          items:
+            type: string
+            format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    TokenRequest:
+      type: object
+      required:
+        - username
+        - password
+      properties:
+        username: 
+          type: string
+        password: 
+          type: string
+    Token:
+      type: object
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          default: bearer
+    VerificationResult:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [VALID, MODIFIED, SIGNATURE_INVALID, NOT_FOUND, FILE_NOT_FOUND]
+        details:
+          type: object
+          properties:
+            hash_match:
+              type: boolean
+            signature_valid:
+              type: boolean
+            timestamp:
+              type: string
+              format: date-time
+            signed_by:
+              type: string
+            original_hash:
+              type: string
+            current_hash:
+              type: string
+paths:
+  /auth/token:
+    post:
+      summary: Obtenir JWT (MVP - username/password flow)
+      tags: [Authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenRequest'
+      responses:
+        "200":
+          description: Token JWT généré avec succès
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Token'
+        "401":
+          description: Credentials invalides
+  /auth/register:
+    post:
+      summary: Créer un nouvel utilisateur (développement)
+      tags: [Authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string}
+                password: {type: string}
+                fullname: {type: string}
+                email: {type: string, format: email}
+                role: {type: string, default: citizen}
+                phone: {type: string}
+      responses:
+        "201":
+          description: Utilisateur créé
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+  /auth/me:
+    get:
+      summary: Informations utilisateur courant
+      tags: [Authentication]
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          description: Informations utilisateur
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+  /parcels:
+    post:
+      summary: Créer une parcelle (statut draft)
+      tags: [Parcels]
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Parcel'
+      responses:
+        "201":
+          description: Parcelle créée avec succès
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Parcel'
+    get:
+      summary: Recherche parcelles (texte + spatial)
+      tags: [Parcels]
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: q
+          in: query
+          description: "Recherche textuelle (cadastre_ref, use_type)"
+          schema: 
+            type: string
+        - name: bbox
+          in: query
+          description: "Filtre spatial: minx,miny,maxx,maxy"
+          schema: 
+            type: string
+        - name: page
+          in: query
+          description: "Numéro de page"
+          schema:
+            type: integer
+            default: 1
+            minimum: 1
+        - name: per_page
+          in: query
+          description: "Nombre d'éléments par page"
+          schema:
+            type: integer
+            default: 20
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: Liste des parcelles correspondantes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  parcels:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Parcel'
+                  total: {type: integer}
+                  page: {type: integer}
+                  per_page: {type: integer}
+  /parcels/{id}:
+    get:
+      summary: Détails d'une parcelle avec géométrie et historique
+      tags: [Parcels]
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: "ID de la parcelle"
+          schema: 
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Détails complets de la parcelle
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Parcel'
+                  - type: object
+                    properties:
+                      owner:
+                        $ref: '#/components/schemas/User'
+                      ownership_history:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id: {type: string, format: uuid}
+                            previous_owner: {type: string, format: uuid}
+                            new_owner: {type: string, format: uuid}
+                            transfer_date: {type: string, format: date-time}
+                            notarized: {type: boolean}
+                      documents:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Document'
+        "404":
+          description: Parcelle non trouvée
+  /parcels/{id}/documents:
+    post:
+      summary: Upload document lié à une parcelle
+      tags: [Documents]
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: "ID de la parcelle"
+          schema: 
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, doc_type]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: "Fichier document (PDF, image, etc.)"
+                doc_type:
+                  type: string
+                  enum: [acte_vente, titre_propriete, permis_construire, arpentage, autres]
+                  description: "Type de document"
+      responses:
+        "201":
+          description: Document uploadé avec succès
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: {type: string, format: uuid}
+                  hash_sha256: {type: string}
+                  filename: {type: string}
+                  doc_type: {type: string}
+                  uploaded_at: {type: string, format: date-time}
+        "413":
+          description: Fichier trop volumineux
+  /documents/{id}/verify:
+    get:
+      summary: Vérifier authenticité document (hash + signature)
+      tags: [Documents]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: "ID du document"
+          schema: 
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Résultat de vérification
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerificationResult'
+  /documents/{id}/sign:
+    post:
+      summary: Signer numériquement un document (notaire requis)
+      tags: [Documents]
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: "ID du document"
+          schema: 
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Document signé avec succès
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: {type: string}
+                  document_id: {type: string, format: uuid}
+        "403":
+          description: Permissions insuffisantes
+  /transfers:
+    post:
+      summary: Initier workflow de transfert de propriété
+      tags: [Transfers]
+      security: [{bearerAuth: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [parcel_id, buyer_id, seller_id, documents]
+              properties:
+                parcel_id: 
+                  type: string
+                  format: uuid
+                buyer_id: 
+                  type: string
+                  format: uuid
+                seller_id: 
+                  type: string
+                  format: uuid
+                documents: 
+                  type: array
+                  items: 
+                    type: string
+                    format: uuid
+                  description: "IDs des documents justificatifs"
+      responses:
+        "201":
+          description: Transfert créé - workflow initialisé
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+    get:
+      summary: Liste des transferts (filtrés selon rôle utilisateur)
+      tags: [Transfers]
+      security: [{bearerAuth: []}]
+      responses:
+        "200":
+          description: Liste des transferts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Transfer'
+  /transfers/{id}:
+    get:
+      summary: Détails d'un transfert
+      tags: [Transfers]
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: 
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Détails du transfert
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        "403":
+          description: Non autorisé à voir ce transfert
+  /transfers/{id}/status:
+    patch:
+      summary: Mettre à jour statut transfert (agent/notaire requis)
+      tags: [Transfers]
+      security: [{bearerAuth: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: 
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [pending_verification, approved, rejected, completed]
+                notes:
+                  type: string
+                  description: "Notes explicatives"
+      responses:
+        "200":
+          description: Statut mis à jour
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        "403":
+          description: Permissions insuffisantes
